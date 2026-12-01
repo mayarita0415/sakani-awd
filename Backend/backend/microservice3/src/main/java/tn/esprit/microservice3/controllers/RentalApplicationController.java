@@ -1,9 +1,11 @@
+
 package tn.esprit.microservice3.controllers;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+
 import tn.esprit.microservice3.dto.ApplicationRequest;
 import tn.esprit.microservice3.dto.StatusUpdateRequest;
 import tn.esprit.microservice3.entities.ApplicationStatusHistory;
@@ -13,16 +15,21 @@ import tn.esprit.microservice3.services.RentalApplicationService;
 import java.util.List;
 
 @RestController
-@RequestMapping("/api/applications")
+@RequestMapping("/api/candidatures")
 @RequiredArgsConstructor
 public class RentalApplicationController {
 
     private final RentalApplicationService applicationService;
 
-    // Deposer une candidature
+    @GetMapping("/hello")
+    public String hello() {
+        return "Microservice3 Candidature fonctionne correctement !";
+    }
+    // Déposer une candidature
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public RentalApplication submitApplication(@Valid @RequestBody ApplicationRequest request) {
+    public RentalApplication submitApplication(
+            @Valid @RequestBody ApplicationRequest request) {
         return applicationService.submitApplication(request);
     }
 
@@ -32,15 +39,17 @@ public class RentalApplicationController {
         return applicationService.getApplicationById(id);
     }
 
-    // Consulter les candidatures d'un etudiant
+    // Consulter les candidatures d'un étudiant
     @GetMapping("/student/{studentId}")
-    public List<RentalApplication> getApplicationsByStudent(@PathVariable Long studentId) {
+    public List<RentalApplication> getApplicationsByStudent(
+            @PathVariable Long studentId) {
         return applicationService.getApplicationsByStudent(studentId);
     }
 
-    // Candidatures recues pour un logement (cote proprietaire)
+    // Candidatures reçues pour un logement
     @GetMapping("/housing/{housingId}")
-    public List<RentalApplication> getApplicationsByHousing(@PathVariable Long housingId) {
+    public List<RentalApplication> getApplicationsByHousing(
+            @PathVariable Long housingId) {
         return applicationService.getApplicationsByHousing(housingId);
     }
 
@@ -52,8 +61,9 @@ public class RentalApplicationController {
 
     // Modifier le statut (accepter / refuser)
     @PatchMapping("/{id}/status")
-    public RentalApplication updateStatus(@PathVariable Long id,
-                                          @Valid @RequestBody StatusUpdateRequest request) {
+    public RentalApplication updateStatus(
+            @PathVariable Long id,
+            @Valid @RequestBody StatusUpdateRequest request) {
         return applicationService.updateStatus(id, request.getStatus());
     }
 
