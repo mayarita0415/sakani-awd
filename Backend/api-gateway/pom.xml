@@ -63,6 +63,12 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- Circuit Breaker avec Resilience4j -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-circuitbreaker-resilience4j</artifactId>
+        </dependency>
+
     </dependencies>
 
     <build>
