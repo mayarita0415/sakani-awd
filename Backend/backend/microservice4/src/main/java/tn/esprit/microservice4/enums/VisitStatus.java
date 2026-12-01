@@ -1,4 +1,11 @@
+
 package tn.esprit.microservice4.enums;
 
-public class VisitStatus {
+public enum VisitStatus {
+
+    PENDING,
+    CONFIRMED,
+    REJECTED,
+    CANCELLED
+
 }

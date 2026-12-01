@@ -1,4 +1,10 @@
+
 package tn.esprit.microservice4.enums;
 
-public class SlotStatus {
+public enum SlotStatus {
+
+    AVAILABLE,
+    BOOKED,
+    CANCELLED
+
 }
