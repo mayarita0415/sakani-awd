@@ -1,6 +1,5 @@
 package tn.esprit.microservice3.services;
 
-import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -44,7 +43,7 @@ public class RentalApplicationService {
     @Value("${sakani.clients.housing.enabled:true}")
     private boolean housingCheckEnabled;
 
-    @Value("${sakani.clients.profile.enabled:false}")
+    @Value("${sakani.clients.profile.enabled:true}")
     private boolean profileCheckEnabled;
 
     // SUBMIT
@@ -166,33 +165,27 @@ public class RentalApplicationService {
                 .build());
     }
 
-    /** Appel synchrone MS1 : le profil de l'etudiant doit exister. */
+    /**
+     * Appel synchrone MS1 : le profil de l'etudiant doit exister.
+     * Profil inconnu -> FeignException.NotFound (traduite en 404 par le controleur).
+     * MS1 arrete ou absent d'Eureka -> FeignException (traduite en 503 par le controleur).
+     */
     private void verifyStudentExists(Long studentId) {
         if (!profileCheckEnabled) {
             return;
         }
-        try {
-            profileClient.getProfile(studentId);
-        } catch (FeignException.NotFound e) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Profil etudiant introuvable");
-        } catch (FeignException e) {
-            log.error("MS1 (profile) indisponible", e);
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Service profil indisponible");
-        }
+        profileClient.getProfile(studentId);
     }
 
-    /** Appel synchrone MS2 : le logement doit exister et etre disponible (annonce PUBLIEE). */
+    /**
+     * Appel synchrone MS2 : le logement doit exister et etre disponible (annonce PUBLIEE).
+     * Aucune annonce -> 404 ; aucune annonce PUBLIEE -> 409 ; MS2 arrete -> 503 (controleur).
+     */
     private void verifyHousingAvailable(Long housingId) {
         if (!housingCheckEnabled) {
             return;
         }
-        List<AnnonceDto> annonces;
-        try {
-            annonces = housingClient.getAnnoncesByLogement(housingId);
-        } catch (FeignException e) {
-            log.error("MS2 (annonce-service) indisponible", e);
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Service logement indisponible");
-        }
+        List<AnnonceDto> annonces = housingClient.getAnnoncesByLogement(housingId);
 
         if (annonces == null || annonces.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Logement introuvable");
