@@ -1,7 +1,10 @@
 
 package tn.esprit.microservice1.services;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
 import tn.esprit.microservice1.entities.Profile;
 import tn.esprit.microservice1.entities.HousingPreference;
 import tn.esprit.microservice1.entities.LifestylePreference;
@@ -31,7 +34,10 @@ public class ProfileService {
     // Afficher un profil par ID
     public Profile afficherProfile(Long id) {
         return profileRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Profil introuvable"));
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Profil introuvable"
+                ));
     }
 
     // Modifier un profil
@@ -84,7 +90,8 @@ public class ProfileService {
             existing.setTransport(preference.getTransport());
             existing.setHabitudes(preference.getHabitudes());
             existing.setPreferencesColocation(
-                    preference.getPreferencesColocation());
+                    preference.getPreferencesColocation()
+            );
         }
 
         return profileRepository.save(profile);
@@ -92,6 +99,13 @@ public class ProfileService {
 
     // Supprimer un profil
     public void supprimerProfile(Long id) {
+        if (!profileRepository.existsById(id)) {
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND,
+                    "Profil introuvable"
+            );
+        }
+
         profileRepository.deleteById(id);
     }
 }
