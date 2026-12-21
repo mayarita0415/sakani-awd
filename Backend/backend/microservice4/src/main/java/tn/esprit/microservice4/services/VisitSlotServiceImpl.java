@@ -7,6 +7,8 @@ import org.springframework.stereotype.Service;
 import tn.esprit.microservice4.entities.VisitSlot;
 import tn.esprit.microservice4.enums.SlotStatus;
 import tn.esprit.microservice4.repositories.VisitSlotRepository;
+import tn.esprit.microservice4.clients.HousingClient;
+import tn.esprit.microservice4.DTO.AnnonceDto;
 
 import java.util.List;
 
@@ -15,6 +17,7 @@ import java.util.List;
 public class VisitSlotServiceImpl implements VisitSlotService {
 
     private final VisitSlotRepository visitSlotRepository;
+    private final HousingClient housingClient;
 
     @Override
     public VisitSlot createSlot(VisitSlot visitSlot) {
@@ -22,6 +25,24 @@ public class VisitSlotServiceImpl implements VisitSlotService {
         if (!visitSlot.getEndTime().isAfter(visitSlot.getStartTime())) {
             throw new IllegalArgumentException(
                     "End time must be after start time"
+            );
+        }
+
+        // Communication synchrone avec MS2
+        List<AnnonceDto> annonces =
+                housingClient.getAnnoncesByLogement(
+                        visitSlot.getHousingId()
+                );
+
+        // Vérifier qu'une annonce publiée existe
+        boolean annoncePubliee = annonces != null &&
+                annonces.stream().anyMatch(annonce ->
+                        "PUBLIEE".equalsIgnoreCase(annonce.statut())
+                );
+
+        if (!annoncePubliee) {
+            throw new IllegalArgumentException(
+                    "Housing does not have a published announcement"
             );
         }
 
@@ -37,7 +58,6 @@ public class VisitSlotServiceImpl implements VisitSlotService {
 
     @Override
     public VisitSlot getSlotById(Long id) {
-
         return visitSlotRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException(
                         "Visit slot not found with id: " + id
@@ -46,7 +66,6 @@ public class VisitSlotServiceImpl implements VisitSlotService {
 
     @Override
     public VisitSlot updateSlot(Long id, VisitSlot updatedSlot) {
-
         VisitSlot existingSlot = getSlotById(id);
 
         if (existingSlot.getStatus() != SlotStatus.AVAILABLE) {
@@ -71,7 +90,6 @@ public class VisitSlotServiceImpl implements VisitSlotService {
 
     @Override
     public VisitSlot cancelSlot(Long id) {
-
         VisitSlot slot = getSlotById(id);
 
         if (slot.getStatus() == SlotStatus.BOOKED) {

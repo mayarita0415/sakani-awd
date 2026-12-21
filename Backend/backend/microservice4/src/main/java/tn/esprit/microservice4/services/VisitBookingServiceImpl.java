@@ -2,6 +2,7 @@
 package tn.esprit.microservice4.services;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -11,9 +12,12 @@ import tn.esprit.microservice4.entities.VisitSlot;
 import tn.esprit.microservice4.enums.VisitStatus;
 import tn.esprit.microservice4.enums.SlotStatus;
 
+import tn.esprit.microservice4.events.VisitBookedEvent;
+
 import tn.esprit.microservice4.repositories.VisitBookingRepository;
 import tn.esprit.microservice4.repositories.VisitSlotRepository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Service
@@ -24,7 +28,9 @@ public class VisitBookingServiceImpl implements VisitBookingService {
     private final VisitBookingRepository bookingRepository;
     private final VisitSlotRepository slotRepository;
 
-    // Request a visit
+    // Publication des événements Spring
+    private final ApplicationEventPublisher eventPublisher;
+
     @Override
     public VisitBooking requestVisit(VisitBooking booking) {
 
@@ -34,8 +40,7 @@ public class VisitBookingServiceImpl implements VisitBookingService {
 
         if (slot.getStatus() != SlotStatus.AVAILABLE) {
             throw new IllegalStateException(
-                    "This slot is not available"
-            );
+                    "This slot is not available");
         }
 
         List<VisitStatus> activeStatuses = List.of(
@@ -45,30 +50,25 @@ public class VisitBookingServiceImpl implements VisitBookingService {
 
         boolean alreadyBooked =
                 bookingRepository.existsBySlotIdAndStatusIn(
-                        slot.getId(),
-                        activeStatuses
-                );
+                        slot.getId(), activeStatuses);
 
         if (alreadyBooked) {
             throw new IllegalStateException(
-                    "This slot already has an active booking"
-            );
+                    "This slot already has an active booking");
         }
 
         booking.setStatus(VisitStatus.PENDING);
-        booking.setRequestedAt(java.time.LocalDateTime.now());
+        booking.setRequestedAt(LocalDateTime.now());
 
         return bookingRepository.save(booking);
     }
 
-    // Get all bookings
     @Override
     @Transactional(readOnly = true)
     public List<VisitBooking> getAllBookings() {
         return bookingRepository.findAll();
     }
 
-    // Get booking by ID
     @Override
     @Transactional(readOnly = true)
     public VisitBooking getBookingById(Long id) {
@@ -78,39 +78,33 @@ public class VisitBookingServiceImpl implements VisitBookingService {
                         new RuntimeException("Booking not found"));
     }
 
-    // Get bookings by student
     @Override
     @Transactional(readOnly = true)
     public List<VisitBooking> getBookingsByStudent(String studentId) {
         return bookingRepository.findByStudentId(studentId);
     }
 
-    // Get bookings by slot
     @Override
     @Transactional(readOnly = true)
     public List<VisitBooking> getBookingsBySlot(Long slotId) {
         return bookingRepository.findBySlotId(slotId);
     }
 
-    // Confirm or reject a booking
     @Override
     public VisitBooking updateBookingStatus(
-            Long id,
-            VisitStatus status) {
+            Long id, VisitStatus status) {
 
         VisitBooking booking = getBookingById(id);
 
         if (booking.getStatus() != VisitStatus.PENDING) {
             throw new IllegalStateException(
-                    "Only pending bookings can change status"
-            );
+                    "Only pending bookings can change status");
         }
 
         if (status != VisitStatus.CONFIRMED
                 && status != VisitStatus.REJECTED) {
             throw new IllegalArgumentException(
-                    "Invalid status transition"
-            );
+                    "Invalid status transition");
         }
 
         VisitSlot slot = slotRepository.findById(booking.getSlotId())
@@ -121,8 +115,7 @@ public class VisitBookingServiceImpl implements VisitBookingService {
 
             if (slot.getStatus() != SlotStatus.AVAILABLE) {
                 throw new IllegalStateException(
-                        "This slot is no longer available"
-                );
+                        "This slot is no longer available");
             }
 
             slot.setStatus(SlotStatus.BOOKED);
@@ -131,10 +124,36 @@ public class VisitBookingServiceImpl implements VisitBookingService {
 
         booking.setStatus(status);
 
-        return bookingRepository.save(booking);
+        VisitBooking savedBooking =
+                bookingRepository.save(booking);
+
+        // Publier l'événement uniquement après confirmation
+        if (status == VisitStatus.CONFIRMED) {
+
+            VisitBookedEvent event = new VisitBookedEvent(
+                    "VisitBooked",
+                    savedBooking.getId(),
+                    slot.getId(),
+                    savedBooking.getStudentId(),
+                    slot.getHousingId(),
+                    slot.getOwnerId(),
+                    slot.getStartTime(),
+                    slot.getEndTime(),
+                    savedBooking.getRequestedAt(),
+                    LocalDateTime.now()
+            );
+
+            // Déclenche le listener Spring
+            System.out.println(
+                    "EVENEMENT SPRING PUBLIE : booking ID = "
+                            + event.bookingId()
+            );
+            eventPublisher.publishEvent(event);
+        }
+
+        return savedBooking;
     }
 
-    // Cancel a booking
     @Override
     public VisitBooking cancelVisit(Long id) {
 
@@ -143,8 +162,7 @@ public class VisitBookingServiceImpl implements VisitBookingService {
         if (booking.getStatus() == VisitStatus.CANCELLED
                 || booking.getStatus() == VisitStatus.REJECTED) {
             throw new IllegalStateException(
-                    "This booking cannot be cancelled"
-            );
+                    "This booking cannot be cancelled");
         }
 
         VisitSlot slot = slotRepository.findById(booking.getSlotId())
