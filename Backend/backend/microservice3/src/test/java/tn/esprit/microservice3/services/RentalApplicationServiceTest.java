@@ -1,5 +1,9 @@
 package tn.esprit.microservice3.services;
 
+import feign.FeignException;
+import feign.Request;
+import feign.RetryableException;
+import feign.codec.DecodeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -21,7 +25,9 @@ import tn.esprit.microservice3.events.ApplicationEventPublisher;
 import tn.esprit.microservice3.repositories.ApplicationStatusHistoryRepository;
 import tn.esprit.microservice3.repositories.RentalApplicationRepository;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -41,7 +47,7 @@ class RentalApplicationServiceTest {
     @BeforeEach
     void setUp() {
         ReflectionTestUtils.setField(service, "housingCheckEnabled", true);
-        ReflectionTestUtils.setField(service, "profileCheckEnabled", false);
+        ReflectionTestUtils.setField(service, "profileCheckEnabled", true);
     }
 
     private ApplicationRequest request() {
@@ -60,6 +66,38 @@ class RentalApplicationServiceTest {
 
     private RentalApplication app(ApplicationStatus status) {
         return RentalApplication.builder().id(5L).studentId(1L).housingId(10L).status(status).build();
+    }
+
+
+    private Request feignRequest() {
+        return Request.create(Request.HttpMethod.GET, "http://service/x", Map.of(), null,
+                StandardCharsets.UTF_8, null);
+    }
+
+    private FeignException feignStatus(int status) {
+        return FeignException.errorStatus("test", feign.Response.builder()
+                .status(status).reason("test").request(feignRequest())
+                .headers(Map.of()).build());
+    }
+
+    private RetryableException connectionRefused() {
+        return new RetryableException(-1, "Connection refused", Request.HttpMethod.GET,
+                (Long) null, feignRequest());
+    }
+
+    /** L'erreur distante remonte (le controleur la traduit) et rien n'est enregistre. */
+    private void assertRemoteFailure(Class<? extends FeignException> expected) {
+        assertThrows(expected, () -> service.submitApplication(request()));
+        verify(applicationRepository, never()).save(any());
+        verifyNoInteractions(historyRepository);
+    }
+
+    private void assertSubmitFails(int expectedStatus) {
+        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+                () -> service.submitApplication(request()));
+        assertEquals(expectedStatus, e.getStatusCode().value());
+        verify(applicationRepository, never()).save(any());
+        verifyNoInteractions(historyRepository);
     }
 
     @Test
@@ -105,6 +143,68 @@ class RentalApplicationServiceTest {
                 () -> service.submitApplication(request()));
         assertEquals(409, e.getStatusCode().value());
         verify(applicationRepository, never()).save(any());
+    }
+
+    @Test
+    void submit_profileExists_callsMs1ThenMs2() {
+        when(housingClient.getAnnoncesByLogement(10L)).thenReturn(List.of(annonce("PUBLIEE")));
+        when(applicationRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        service.submitApplication(request());
+
+        verify(profileClient).getProfile(1L);
+        verify(housingClient).getAnnoncesByLogement(10L);
+    }
+
+    @Test
+    void submit_profileNotFound_propagatesNotFound_andMs2NotCalled() {
+        doThrow(feignStatus(404)).when(profileClient).getProfile(1L);
+        assertRemoteFailure(FeignException.NotFound.class);
+        verifyNoInteractions(housingClient);
+    }
+
+    @Test
+    void submit_ms1Down_propagatesFeignException_andMs2NotCalled() {
+        doThrow(connectionRefused()).when(profileClient).getProfile(1L);
+        assertRemoteFailure(RetryableException.class);
+        verifyNoInteractions(housingClient);
+    }
+
+    @Test
+    void submit_ms1ServerError_propagatesFeignException() {
+        doThrow(feignStatus(500)).when(profileClient).getProfile(1L);
+        assertRemoteFailure(FeignException.InternalServerError.class);
+    }
+
+    @Test
+    void submit_ms2Down_propagatesFeignException() {
+        when(housingClient.getAnnoncesByLogement(10L)).thenThrow(connectionRefused());
+        assertRemoteFailure(RetryableException.class);
+    }
+
+    @Test
+    void submit_ms2Returns404_propagatesNotFound() {
+        when(housingClient.getAnnoncesByLogement(10L)).thenThrow(feignStatus(404));
+        assertRemoteFailure(FeignException.NotFound.class);
+    }
+
+    @Test
+    void submit_ms2UnreadableResponse_propagatesDecodeException() {
+        when(housingClient.getAnnoncesByLogement(10L))
+                .thenThrow(new DecodeException(200, "JSON illisible", feignRequest()));
+        assertRemoteFailure(DecodeException.class);
+    }
+
+    @Test
+    void submit_housingNotFound_doesNotSave() {
+        when(housingClient.getAnnoncesByLogement(10L)).thenReturn(List.of());
+        assertSubmitFails(404);
+    }
+
+    @Test
+    void submit_housingNotPublished_doesNotSave() {
+        when(housingClient.getAnnoncesByLogement(10L)).thenReturn(List.of(annonce("ARCHIVEE")));
+        assertSubmitFails(409);
     }
 
     @Test

@@ -17,6 +17,7 @@
       </profile>
     </annotationProcessing>
     <bytecodeTargetLevel>
+      <module name="microservice4 (1)" target="17" />
       <module name="microservice5" target="17" />
     </bytecodeTargetLevel>
   </component>
