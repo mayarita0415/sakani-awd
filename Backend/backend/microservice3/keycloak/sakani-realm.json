@@ -1,0 +1,14 @@
+{
+  "realm": "sakani",
+  "enabled": true,
+  "roles": { "realm": [ {"name": "STUDENT"}, {"name": "OWNER"}, {"name": "ADMIN"} ] },
+  "clients": [
+    {
+      "clientId": "sakani-client",
+      "enabled": true,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false
+    }
+  ]
+}

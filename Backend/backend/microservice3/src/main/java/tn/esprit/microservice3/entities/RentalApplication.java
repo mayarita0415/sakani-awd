@@ -1,5 +1,6 @@
 package tn.esprit.microservice3.entities;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
 import tn.esprit.microservice3.enums.ApplicationStatus;
@@ -23,6 +24,11 @@ public class RentalApplication {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    /** Verrou optimiste : deux decisions simultanees ne passent pas. */
+    @Version
+    @JsonIgnore
+    private Long version;
 
     @Column(nullable = false)
     private Long studentId;
