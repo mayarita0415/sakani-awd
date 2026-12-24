@@ -16,13 +16,14 @@ import feign.RetryableException;
 import feign.codec.DecodeException;
 import java.time.LocalDateTime;
 import java.util.List;
-
+import tn.esprit.microservice2.producer.AnnonceProducer;
 @Service
 @RequiredArgsConstructor
 public class AnnonceService {
 
     private final AnnonceRepository annonceRepository;
     private final ProfileClient profileClient;
+    private final AnnonceProducer annonceProducer;
 
     // CREATE
     public Annonce creerAnnonce(AnnonceRequest request) {
@@ -91,7 +92,16 @@ public class AnnonceService {
         annonce.setStatut(StatutAnnonce.PUBLIEE);
         annonce.setDatePublication(LocalDateTime.now());
 
-        return annonceRepository.save(annonce);
+        Annonce savedAnnonce = annonceRepository.save(annonce);
+
+        String message = "Nouvelle annonce disponible : "
+                + savedAnnonce.getTitre()
+                + " | Annonce ID : " + savedAnnonce.getId()
+                + " | Logement ID : " + savedAnnonce.getLogementId();
+
+        annonceProducer.envoyerNotification(message);
+
+        return savedAnnonce;
     }
 
     // ARCHIVE
