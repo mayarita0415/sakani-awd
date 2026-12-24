@@ -2,6 +2,10 @@
 package tn.esprit.microservice4.controllers;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
 import tn.esprit.microservice4.entities.VisitBooking;
@@ -18,52 +22,90 @@ public class VisitBookingController {
 
     private final VisitBookingService visitBookingService;
 
-    // Request a visit
-    @PostMapping
-    public VisitBooking requestVisit(
-            @RequestBody VisitBooking booking) {
-        return visitBookingService.requestVisit(booking);
+    private boolean isAdmin(Authentication authentication) {
+        return authentication.getAuthorities().stream()
+                .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
     }
 
-    // Get all bookings
+    // STUDENT : demander une visite
+    @PostMapping
+    @PreAuthorize("hasRole('STUDENT')")
+    public VisitBooking requestVisit(
+            @RequestBody VisitBooking booking,
+            @AuthenticationPrincipal Jwt jwt) {
+
+        return visitBookingService.requestVisit(
+                booking, jwt.getSubject());
+    }
+
+    // ADMIN : consulter toutes les réservations
     @GetMapping
+    @PreAuthorize("hasRole('ADMIN')")
     public List<VisitBooking> getAllBookings() {
         return visitBookingService.getAllBookings();
     }
 
-    // Get booking by ID
+    // STUDENT / OWNER / ADMIN : consulter une réservation autorisée
     @GetMapping("/{id}")
-    public VisitBooking getBookingById(@PathVariable Long id) {
-        return visitBookingService.getBookingById(id);
+    @PreAuthorize("hasAnyRole('STUDENT','OWNER','ADMIN')")
+    public VisitBooking getBookingById(
+            @PathVariable Long id,
+            @AuthenticationPrincipal Jwt jwt,
+            Authentication authentication) {
+
+        return visitBookingService.getBookingById(
+                id, jwt.getSubject(), isAdmin(authentication));
     }
 
-    // Get bookings by student
-    @GetMapping("/student/{studentId}")
-    public List<VisitBooking> getBookingsByStudent(
-            @PathVariable String studentId) {
-        return visitBookingService.getBookingsByStudent(studentId);
+    // STUDENT : consulter uniquement ses réservations
+    @GetMapping("/my-bookings")
+    @PreAuthorize("hasRole('STUDENT')")
+    public List<VisitBooking> getMyBookings(
+            @AuthenticationPrincipal Jwt jwt) {
+
+        return visitBookingService.getBookingsByStudent(
+                jwt.getSubject());
     }
 
-    // Get bookings by slot
+    // OWNER / ADMIN : consulter les réservations d'un créneau
     @GetMapping("/slot/{slotId}")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN')")
     public List<VisitBooking> getBookingsBySlot(
-            @PathVariable Long slotId) {
-        return visitBookingService.getBookingsBySlot(slotId);
+            @PathVariable Long slotId,
+            @AuthenticationPrincipal Jwt jwt,
+            Authentication authentication) {
+
+        return visitBookingService.getBookingsBySlot(
+                slotId, jwt.getSubject(), isAdmin(authentication));
     }
 
-    // Confirm or reject a booking
+    // OWNER / ADMIN : confirmer ou refuser
     @PutMapping("/{id}/status")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN')")
     public VisitBooking updateBookingStatus(
             @PathVariable Long id,
-            @RequestBody StatusRequest request) {
+            @RequestBody StatusRequest request,
+            @AuthenticationPrincipal Jwt jwt,
+            Authentication authentication) {
+
         return visitBookingService.updateBookingStatus(
-                id, request.getStatus());
+                id,
+                request.getStatus(),
+                jwt.getSubject(),
+                isAdmin(authentication));
     }
 
-    // Cancel a booking
+    // STUDENT : annuler sa propre réservation
+    // ADMIN : peut également annuler
     @DeleteMapping("/{id}")
-    public VisitBooking cancelVisit(@PathVariable Long id) {
-        return visitBookingService.cancelVisit(id);
+    @PreAuthorize("hasAnyRole('STUDENT','ADMIN')")
+    public VisitBooking cancelVisit(
+            @PathVariable Long id,
+            @AuthenticationPrincipal Jwt jwt,
+            Authentication authentication) {
+
+        return visitBookingService.cancelVisit(
+                id, jwt.getSubject(), isAdmin(authentication));
     }
 
     public static class StatusRequest {
