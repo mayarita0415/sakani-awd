@@ -1,0 +1,825 @@
+
+require('dotenv').config();
+
+const express = require('express');
+const { Pool } = require('pg');
+const { randomUUID } = require('crypto');
+const { Eureka } = require('eureka-js-client');
+const amqp = require('amqplib');
+
+const app = express();
+app.use(express.json());
+
+const port = Number(process.env.PORT || 8085);
+
+const pool = new Pool({
+    host: process.env.PGHOST || 'localhost',
+    port: Number(process.env.PGPORT || 5432),
+    user: process.env.PGUSER || 'postgres',
+    password: process.env.PGPASSWORD || '',
+    database: process.env.PGDATABASE || 'matching_db',
+    max: 10
+});
+
+// ======================================================
+// RABBITMQ - CONSUMER VISITBOOKED
+// ======================================================
+
+async function startRabbitConsumer() {
+    const rabbitUrl =
+        process.env.RABBITMQ_URL || 'amqp://localhost:5672';
+
+    const connection = await amqp.connect(rabbitUrl);
+    const channel = await connection.createChannel();
+
+    const queue = 'visit.booked.queue';
+
+    await channel.assertQueue(queue, {
+        durable: true
+    });
+
+    await channel.prefetch(1);
+
+    console.log('==================================');
+    console.log('MS5 CONNECTE A RABBITMQ');
+    console.log('En attente des événements VisitBooked...');
+    console.log('==================================');
+
+    await channel.consume(queue, (msg) => {
+        if (msg === null) return;
+
+        try {
+            const event = JSON.parse(
+                msg.content.toString()
+            );
+
+            console.log('==================================');
+            console.log('EVENEMENT VISITBOOKED RECU PAR MS5');
+            console.log('Booking ID :', event.bookingId);
+            console.log('Student ID :', event.studentId);
+            console.log('Housing ID :', event.housingId);
+            console.log('Owner ID :', event.ownerId);
+            console.log('Start Time :', event.startTime);
+            console.log('End Time :', event.endTime);
+            console.log('Evenement complet :', event);
+            console.log('==================================');
+
+            channel.ack(msg);
+
+            console.log('MESSAGE CONFIRME PAR MS5 (ACK)');
+        } catch (error) {
+            console.error(
+                'Erreur lors du traitement de VisitBooked :',
+                error
+            );
+
+            channel.nack(msg, false, false);
+        }
+    });
+
+    connection.on('error', (error) => {
+        console.error('Erreur connexion RabbitMQ :', error.message);
+    });
+
+    connection.on('close', () => {
+        console.error('Connexion RabbitMQ fermée.');
+    });
+
+    return { connection, channel };
+}
+
+// ======================================================
+// UTILITAIRES
+// ======================================================
+
+const fail = (message, status = 404) =>
+    Object.assign(new Error(message), { status });
+
+const run = handler => async (req, res, next) => {
+    try {
+        await handler(req, res);
+    } catch (err) {
+        next(err);
+    }
+};
+
+const dateNow = () => new Date().toISOString();
+
+const str = value =>
+    value === undefined || value === null ? null : String(value);
+
+const scoreSort = (a, b, key) =>
+    Number(b[key] || 0) - Number(a[key] || 0);
+
+// ======================================================
+// INITIALISATION POSTGRESQL
+// ======================================================
+
+async function initDb() {
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS matchings (
+            id VARCHAR(36) PRIMARY KEY,
+            "etudiantId" VARCHAR(255) NOT NULL,
+            "colocataireId" VARCHAR(255) NOT NULL,
+            "scoreCompatibilite" DOUBLE PRECISION,
+            "scoreGlobal" DOUBLE PRECISION,
+            "dateCalcul" TIMESTAMPTZ
+        )
+    `);
+
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS criteres_matching (
+            id VARCHAR(36) PRIMARY KEY,
+            matching_id VARCHAR(36) NOT NULL,
+            nom VARCHAR(255),
+            poids DOUBLE PRECISION,
+            valeur VARCHAR(255),
+            FOREIGN KEY (matching_id)
+                REFERENCES matchings(id) ON DELETE CASCADE
+        )
+    `);
+
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS recommendations (
+            id VARCHAR(36) PRIMARY KEY,
+            "etudiantId" VARCHAR(255) NOT NULL,
+            "logementId" BIGINT,
+            score DOUBLE PRECISION,
+            "dateCreation" TIMESTAMPTZ,
+            type VARCHAR(20) NOT NULL
+                CHECK (type IN ('LOGEMENT', 'COLOCATAIRE'))
+        )
+    `);
+}
+
+// ======================================================
+// MATCHINGS
+// ======================================================
+
+const mappingMatch = m => ({
+    id: m.id,
+    etudiantId: m.etudiantId,
+    colocataireId: m.colocataireId,
+    scoreCompatibilite:
+        m.scoreCompatibilite == null ? 0 : m.scoreCompatibilite,
+    scoreGlobal:
+        m.scoreGlobal == null
+            ? (m.scoreCompatibilite ?? 0)
+            : m.scoreGlobal,
+    dateCalcul: m.dateCalcul || dateNow(),
+    criteres: Array.isArray(m.criteres) ? m.criteres : []
+});
+
+async function matchById(id) {
+    const { rows } = await pool.query(
+        'SELECT * FROM matchings WHERE id=$1',
+        [id]
+    );
+
+    if (!rows.length) {
+        throw fail('Matching introuvable');
+    }
+
+    const { rows: criteria } = await pool.query(
+        `SELECT id, nom, poids, valeur
+         FROM criteres_matching
+         WHERE matching_id=$1`,
+        [id]
+    );
+
+    return {
+        ...rows[0],
+        criteres: criteria
+    };
+}
+
+async function matchesWhere(where = '', args = []) {
+    const { rows } = await pool.query(
+        'SELECT id FROM matchings ' + where,
+        args
+    );
+
+    return Promise.all(
+        rows.map(row => matchById(row.id))
+    );
+}
+
+async function saveMatch(id, body, isUpdate = false) {
+    if (!body.etudiantId || !body.colocataireId) {
+        throw fail(
+            'etudiantId et colocataireId obligatoires',
+            400
+        );
+    }
+
+    const m = mappingMatch({ ...body, id });
+    const conn = await pool.connect();
+
+    try {
+        await conn.query('BEGIN');
+
+        if (isUpdate) {
+            await conn.query(`
+                UPDATE matchings
+                SET "etudiantId"=$1,
+                    "colocataireId"=$2,
+                    "scoreCompatibilite"=$3,
+                    "scoreGlobal"=$4
+                WHERE id=$5
+            `, [
+                m.etudiantId,
+                m.colocataireId,
+                m.scoreCompatibilite,
+                m.scoreGlobal,
+                id
+            ]);
+
+            await conn.query(
+                'DELETE FROM criteres_matching WHERE matching_id=$1',
+                [id]
+            );
+        } else {
+            await conn.query(`
+                INSERT INTO matchings (
+                    id,
+                    "etudiantId",
+                    "colocataireId",
+                    "scoreCompatibilite",
+                    "scoreGlobal",
+                    "dateCalcul"
+                )
+                VALUES ($1,$2,$3,$4,$5,$6)
+            `, [
+                id,
+                m.etudiantId,
+                m.colocataireId,
+                m.scoreCompatibilite,
+                m.scoreGlobal,
+                m.dateCalcul
+            ]);
+        }
+
+        for (const c of m.criteres) {
+            await conn.query(`
+                INSERT INTO criteres_matching (
+                    id, matching_id, nom, poids, valeur
+                )
+                VALUES ($1,$2,$3,$4,$5)
+            `, [
+                randomUUID(),
+                id,
+                c.nom ?? null,
+                c.poids ?? null,
+                c.valeur ?? null
+            ]);
+        }
+
+        await conn.query('COMMIT');
+
+    } catch (error) {
+        await conn.query('ROLLBACK');
+        throw error;
+    } finally {
+        conn.release();
+    }
+
+    return matchById(id);
+}
+
+// GET all matchings
+app.get('/api/matchings', run(async (_req, res) =>
+    res.json(await matchesWhere())
+));
+
+// GET matchings by student
+app.get('/api/matchings/etudiant/:etudiantId',
+    run(async (req, res) =>
+        res.json(await matchesWhere(
+            'WHERE "etudiantId"=$1 ORDER BY "scoreGlobal" DESC',
+            [req.params.etudiantId]
+        ))
+    )
+);
+
+// GET compatible students
+app.get('/api/matchings/compatibles/:etudiantId',
+    run(async (req, res) =>
+        res.json(await matchesWhere(
+            'WHERE "etudiantId"=$1 ORDER BY "scoreGlobal" DESC',
+            [req.params.etudiantId]
+        ))
+    )
+);
+
+// GET compatibility score between two students
+app.get('/api/matchings/compatibilite/:id1/:id2',
+    run(async (req, res) => {
+        const { rows } = await pool.query(`
+            SELECT "scoreCompatibilite"
+            FROM matchings
+            WHERE
+                ("etudiantId"=$1 AND "colocataireId"=$2)
+                OR
+                ("etudiantId"=$3 AND "colocataireId"=$4)
+            LIMIT 1
+        `, [
+            req.params.id1,
+            req.params.id2,
+            req.params.id2,
+            req.params.id1
+        ]);
+
+        if (!rows.length) {
+            throw fail(
+                'Aucun matching enregistré pour ces deux étudiants'
+            );
+        }
+
+        res.json(rows[0].scoreCompatibilite);
+    })
+);
+
+// GET matching by ID
+app.get('/api/matchings/:id', run(async (req, res) =>
+    res.json(await matchById(req.params.id))
+));
+
+// CREATE matching
+app.post('/api/matchings', run(async (req, res) =>
+    res.status(201).json(
+        await saveMatch(randomUUID(), req.body)
+    )
+));
+
+// UPDATE matching
+app.put('/api/matchings/:id', run(async (req, res) => {
+    await matchById(req.params.id);
+
+    res.json(
+        await saveMatch(req.params.id, req.body, true)
+    );
+}));
+
+// DELETE matching
+app.delete('/api/matchings/:id', run(async (req, res) => {
+    await matchById(req.params.id);
+
+    await pool.query(
+        'DELETE FROM matchings WHERE id=$1',
+        [req.params.id]
+    );
+
+    res.status(204).send();
+}));
+
+// ======================================================
+// RECOMMENDATIONS
+// ======================================================
+
+const mapRecommendation = r => ({
+    id: r.id,
+    etudiantId: r.etudiantId,
+    logementId: r.logementId,
+    score: r.score ?? 0,
+    dateCreation: r.dateCreation || dateNow(),
+    type: r.type
+});
+
+async function recommendations(where = '', args = []) {
+    const { rows } = await pool.query(
+        'SELECT * FROM recommendations ' + where,
+        args
+    );
+
+    return rows.map(r => ({
+        ...r,
+        logementId:
+            r.logementId !== null &&
+            Number.isSafeInteger(Number(r.logementId))
+                ? Number(r.logementId)
+                : r.logementId
+    }));
+}
+
+async function recommendationById(id) {
+    const rows = await recommendations(
+        'WHERE id=$1',
+        [id]
+    );
+
+    if (!rows.length) {
+        throw fail('Recommendation introuvable');
+    }
+
+    return rows[0];
+}
+
+function validateRecommendation(r) {
+    if (
+        !r.etudiantId ||
+        !['LOGEMENT', 'COLOCATAIRE'].includes(r.type)
+    ) {
+        throw fail(
+            'etudiantId et type (LOGEMENT ou COLOCATAIRE) obligatoires',
+            400
+        );
+    }
+}
+
+// GET all recommendations
+app.get('/api/recommendations', run(async (_req, res) =>
+    res.json(await recommendations())
+));
+
+// GET housing recommendations
+app.get(
+    '/api/recommendations/etudiant/:etudiantId/logements',
+    run(async (req, res) =>
+        res.json(await recommendations(
+            'WHERE "etudiantId"=$1 AND type=$2 ORDER BY score DESC',
+            [req.params.etudiantId, 'LOGEMENT']
+        ))
+    )
+);
+
+// GET roommate recommendations
+app.get(
+    '/api/recommendations/etudiant/:etudiantId/colocataires',
+    run(async (req, res) =>
+        res.json(await recommendations(
+            'WHERE "etudiantId"=$1 AND type=$2 ORDER BY score DESC',
+            [req.params.etudiantId, 'COLOCATAIRE']
+        ))
+    )
+);
+
+// REFRESH recommendations
+app.post(
+    '/api/recommendations/etudiant/:etudiantId/actualiser',
+    run(async (req, res) =>
+        res.json(await recommendations(
+            'WHERE "etudiantId"=$1 ORDER BY score DESC',
+            [req.params.etudiantId]
+        ))
+    )
+);
+
+// GET recommendations by student
+app.get(
+    '/api/recommendations/etudiant/:etudiantId',
+    run(async (req, res) =>
+        res.json(await recommendations(
+            'WHERE "etudiantId"=$1',
+            [req.params.etudiantId]
+        ))
+    )
+);
+
+// GET recommendations by type
+app.get('/api/recommendations/type/:type',
+    run(async (req, res) => {
+        if (
+            !['LOGEMENT', 'COLOCATAIRE'].includes(req.params.type)
+        ) {
+            throw fail('Type incorrect', 400);
+        }
+
+        res.json(await recommendations(
+            'WHERE type=$1',
+            [req.params.type]
+        ));
+    })
+);
+
+// GET recommendation by ID
+app.get('/api/recommendations/:id',
+    run(async (req, res) =>
+        res.json(await recommendationById(req.params.id))
+    )
+);
+
+// CREATE recommendation
+app.post('/api/recommendations',
+    run(async (req, res) => {
+        validateRecommendation(req.body);
+
+        const r = mapRecommendation({
+            ...req.body,
+            id: randomUUID()
+        });
+
+        await pool.query(`
+            INSERT INTO recommendations (
+                id, "etudiantId", "logementId",
+                score, "dateCreation", type
+            )
+            VALUES ($1,$2,$3,$4,$5,$6)
+        `, [
+            r.id,
+            r.etudiantId,
+            r.logementId ?? null,
+            r.score,
+            r.dateCreation,
+            r.type
+        ]);
+
+        res.status(201).json(
+            await recommendationById(r.id)
+        );
+    })
+);
+
+// UPDATE recommendation
+app.put('/api/recommendations/:id',
+    run(async (req, res) => {
+        await recommendationById(req.params.id);
+        validateRecommendation(req.body);
+
+        const r = mapRecommendation(req.body);
+
+        await pool.query(`
+            UPDATE recommendations
+            SET "etudiantId"=$1,
+                "logementId"=$2,
+                score=$3,
+                type=$4
+            WHERE id=$5
+        `, [
+            r.etudiantId,
+            r.logementId ?? null,
+            r.score,
+            r.type,
+            req.params.id
+        ]);
+
+        res.json(
+            await recommendationById(req.params.id)
+        );
+    })
+);
+
+// DELETE recommendation
+app.delete('/api/recommendations/:id',
+    run(async (req, res) => {
+        await recommendationById(req.params.id);
+
+        await pool.query(
+            'DELETE FROM recommendations WHERE id=$1',
+            [req.params.id]
+        );
+
+        res.status(204).send();
+    })
+);
+
+// ======================================================
+// OPENAPI DOCUMENTATION
+// ======================================================
+
+const paths = {};
+const response = { description: 'OK' };
+
+function api(path, methods, tag) {
+    paths[path] = {};
+
+    for (const method of methods) {
+        const parameters = [
+            ...path.matchAll(/\{(\w+)\}/g)
+        ].map(m => ({
+            name: m[1],
+            in: 'path',
+            required: true,
+            schema: { type: 'string' }
+        }));
+
+        paths[path][method] = {
+            tags: [tag],
+            summary: `${method.toUpperCase()} ${path}`,
+            parameters,
+
+            ...(method === 'post' || method === 'put'
+                ? {
+                    requestBody: {
+                        required: true,
+                        content: {
+                            'application/json': {
+                                schema: {
+                                    $ref: tag === 'Matchings'
+                                        ? '#/components/schemas/Matching'
+                                        : '#/components/schemas/Recommendation'
+                                }
+                            }
+                        }
+                    }
+                }
+                : {}),
+
+            responses: {
+                [method === 'post'
+                    ? '201'
+                    : method === 'delete'
+                        ? '204'
+                        : '200']: response,
+
+                '400': { description: 'Invalid request' },
+                '404': { description: 'Not found' }
+            }
+        };
+    }
+}
+
+api('/api/matchings', ['get', 'post'], 'Matchings');
+api('/api/matchings/{id}', ['get', 'put', 'delete'], 'Matchings');
+api('/api/matchings/etudiant/{etudiantId}', ['get'], 'Matchings');
+api('/api/matchings/compatibles/{etudiantId}', ['get'], 'Matchings');
+api('/api/matchings/compatibilite/{id1}/{id2}', ['get'], 'Matchings');
+
+api('/api/recommendations', ['get', 'post'], 'Recommendations');
+api('/api/recommendations/{id}', ['get', 'put', 'delete'], 'Recommendations');
+api('/api/recommendations/etudiant/{etudiantId}', ['get'], 'Recommendations');
+api('/api/recommendations/type/{type}', ['get'], 'Recommendations');
+api('/api/recommendations/etudiant/{etudiantId}/logements', ['get'], 'Recommendations');
+api('/api/recommendations/etudiant/{etudiantId}/colocataires', ['get'], 'Recommendations');
+api('/api/recommendations/etudiant/{etudiantId}/actualiser', ['post'], 'Recommendations');
+
+const openapi = {
+    openapi: '3.0.3',
+
+    info: {
+        title: 'Sakani MS5 - Matching et Recommandations (Node.js)',
+        version: '1.0.0'
+    },
+
+    servers: [{ url: '/' }],
+
+    tags: [
+        { name: 'Matchings' },
+        { name: 'Recommendations' }
+    ],
+
+    paths,
+
+    components: {
+        schemas: {
+            Matching: {
+                type: 'object',
+                required: ['etudiantId', 'colocataireId'],
+
+                properties: {
+                    id: { type: 'string' },
+                    etudiantId: { type: 'string' },
+                    colocataireId: { type: 'string' },
+                    scoreCompatibilite: { type: 'number' },
+                    scoreGlobal: { type: 'number' },
+                    dateCalcul: {
+                        type: 'string',
+                        format: 'date-time'
+                    },
+
+                    criteres: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                nom: { type: 'string' },
+                                poids: { type: 'number' },
+                                valeur: { type: 'string' }
+                            }
+                        }
+                    }
+                }
+            },
+
+            Recommendation: {
+                type: 'object',
+                required: ['etudiantId', 'type'],
+
+                properties: {
+                    id: { type: 'string' },
+                    etudiantId: { type: 'string' },
+                    logementId: { type: 'integer' },
+                    score: { type: 'number' },
+                    type: {
+                        type: 'string',
+                        enum: ['LOGEMENT', 'COLOCATAIRE']
+                    },
+                    dateCreation: {
+                        type: 'string',
+                        format: 'date-time'
+                    }
+                }
+            }
+        }
+    }
+};
+
+app.get('/v3/api-docs', (_req, res) =>
+    res.json(openapi)
+);
+
+// ======================================================
+// HEALTH CHECK
+// ======================================================
+
+app.get('/health', run(async (_req, res) => {
+    await pool.query('SELECT 1');
+
+    res.json({
+        status: 'UP',
+        service: 'MICROSERVICE5',
+        technology: 'Node.js'
+    });
+}));
+
+// ======================================================
+// GLOBAL ERROR HANDLER
+// ======================================================
+
+app.use((err, _req, res, _next) => {
+    console.error(err);
+
+    res.status(err.status || 500).json({
+        message: err.status
+            ? err.message
+            : 'Erreur interne'
+    });
+});
+
+// ======================================================
+// START APPLICATION + EUREKA + RABBITMQ
+// ======================================================
+
+async function start() {
+    await initDb();
+
+    app.listen(port, () =>
+        console.log(
+            `Microservice 5 Node.js listening on ${port}`
+        )
+    );
+
+    // Start RabbitMQ consumer
+    startRabbitConsumer().catch(error => {
+        console.error(
+            'Erreur connexion RabbitMQ :',
+            error
+        );
+    });
+
+    // Eureka registration
+    const host = process.env.SERVICE_HOST || 'localhost';
+
+    const client = new Eureka({
+        instance: {
+            app: 'MICROSERVICE5',
+
+            instanceId: `${host}:microservice5:${port}`,
+
+            hostName: host,
+            ipAddr: '127.0.0.1',
+
+            statusPageUrl: `http://${host}:${port}/health`,
+            healthCheckUrl: `http://${host}:${port}/health`,
+            homePageUrl: `http://${host}:${port}/`,
+
+            port: {
+                $: port,
+                '@enabled': true
+            },
+
+            vipAddress: 'MICROSERVICE5',
+
+            dataCenterInfo: {
+                '@class': 'com.netflix.appinfo.InstanceInfo$DefaultDataCenterInfo',
+                name: 'MyOwn'
+            }
+        },
+
+        eureka: {
+            host: process.env.EUREKA_HOST || 'localhost',
+            port: Number(process.env.EUREKA_PORT || 8761),
+            servicePath: '/eureka/apps/',
+            maxRetries: 5
+        }
+    });
+
+    client.start(error => {
+        if (error) {
+            console.error(
+                'Eureka registration failed:',
+                error.message
+            );
+        } else {
+            console.log('Registered MICROSERVICE5 in Eureka');
+        }
+    });
+
+    process.on('SIGINT', () => {
+        client.stop(() => process.exit(0));
+    });
+}
+
+start().catch(error => {
+    console.error('MS5 startup failed:', error);
+    process.exit(1);
+});

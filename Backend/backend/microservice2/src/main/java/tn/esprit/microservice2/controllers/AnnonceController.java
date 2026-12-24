@@ -3,6 +3,7 @@ package tn.esprit.microservice2.controllers;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import tn.esprit.microservice2.dto.AnnonceRequest;
@@ -85,5 +86,12 @@ public class AnnonceController {
     public List<Annonce> getAnnoncesByLogement(
             @PathVariable Long logementId) {
         return annonceService.getAnnoncesByLogement(logementId);
+    }
+    @Value("${server.port}")
+    private String port;
+
+    @GetMapping("/instance")
+    public String getInstance() {
+        return "Reponse de l'instance sur le port : " + port;
     }
 }

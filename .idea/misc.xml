@@ -8,6 +8,10 @@
         <option value="$PROJECT_DIR$/Backend/backend/microservice2/pom.xml" />
         <option value="$PROJECT_DIR$/Backend/api-gateway/pom.xml" />
         <option value="$PROJECT_DIR$/Backend/api-gateway/apiGateway/pom.xml" />
+        <option value="$PROJECT_DIR$/Backend/backend/microservice1/pom.xml" />
+        <option value="$PROJECT_DIR$/Backend/backend/microservice3/pom.xml" />
+        <option value="$PROJECT_DIR$/Backend/backend/microservice4/pom.xml" />
+        <option value="$PROJECT_DIR$/Backend/backend/microservice5/pom.xml" />
       </list>
     </option>
   </component>
