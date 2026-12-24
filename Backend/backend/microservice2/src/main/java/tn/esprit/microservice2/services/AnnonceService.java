@@ -17,6 +17,9 @@ import feign.codec.DecodeException;
 import java.time.LocalDateTime;
 import java.util.List;
 import tn.esprit.microservice2.producer.AnnonceProducer;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 @Service
 @RequiredArgsConstructor
 public class AnnonceService {
@@ -27,7 +30,7 @@ public class AnnonceService {
 
     // CREATE
     public Annonce creerAnnonce(AnnonceRequest request) {
-
+        verifierDroitProprietaire(request.getProprietaireId());
         Annonce annonce = new Annonce();
 
         annonce.setLogementId(request.getLogementId());
@@ -60,6 +63,8 @@ public class AnnonceService {
     public Annonce modifierAnnonce(Long id, AnnonceRequest request) {
 
         Annonce annonce = getAnnonceById(id);
+        verifierDroitProprietaire(annonce.getProprietaireId());
+        verifierDroitProprietaire(request.getProprietaireId());
 
         annonce.setLogementId(request.getLogementId());
         annonce.setProprietaireId(
@@ -74,6 +79,7 @@ public class AnnonceService {
     // DELETE
     public void supprimerAnnonce(Long id) {
         Annonce annonce = getAnnonceById(id);
+        verifierDroitProprietaire(annonce.getProprietaireId());
         annonceRepository.delete(annonce);
     }
 
@@ -81,6 +87,7 @@ public class AnnonceService {
     public Annonce publierAnnonce(Long id) {
 
         Annonce annonce = getAnnonceById(id);
+        verifierDroitProprietaire(annonce.getProprietaireId());
 
         if (annonce.getStatut() != StatutAnnonce.BROUILLON) {
             throw new ResponseStatusException(
@@ -108,6 +115,7 @@ public class AnnonceService {
     public Annonce archiverAnnonce(Long id) {
 
         Annonce annonce = getAnnonceById(id);
+        verifierDroitProprietaire(annonce.getProprietaireId());
 
         if (annonce.getStatut() != StatutAnnonce.PUBLIEE) {
             throw new ResponseStatusException(
@@ -204,6 +212,40 @@ public class AnnonceService {
             throw new ResponseStatusException(
                     HttpStatus.BAD_GATEWAY,
                     "Erreur de communication avec MS1"
+            );
+        }
+    }
+    private void verifierDroitProprietaire(String proprietaireId) {
+
+        Authentication auth = SecurityContextHolder
+                .getContext()
+                .getAuthentication();
+
+        if (!(auth instanceof JwtAuthenticationToken jwtAuth)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Authentification requise"
+            );
+        }
+
+        boolean admin = auth.getAuthorities().stream()
+                .anyMatch(role ->
+                        role.getAuthority().equals("ROLE_ADMIN"));
+
+        if (admin) {
+            return;
+        }
+
+        String profileId =
+                jwtAuth.getToken().getClaimAsString("profile_id");
+
+        if (profileId == null ||
+                !profileId.equals(proprietaireId)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Vous ne pouvez pas gerer cette annonce"
             );
         }
     }

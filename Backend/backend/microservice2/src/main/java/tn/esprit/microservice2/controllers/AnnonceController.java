@@ -12,7 +12,7 @@ import tn.esprit.microservice2.enums.StatutAnnonce;
 import tn.esprit.microservice2.services.AnnonceService;
 
 import java.util.List;
-
+import org.springframework.security.access.prepost.PreAuthorize;
 @RestController
 @RequestMapping("/api/annonces")
 @RequiredArgsConstructor
@@ -21,8 +21,10 @@ public class AnnonceController {
     private final AnnonceService annonceService;
 
     // CREATE
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAnyRole('PROPRIETAIRE', 'ADMIN')")
     public Annonce creerAnnonce(
             @Valid @RequestBody AnnonceRequest request) {
         return annonceService.creerAnnonce(request);
@@ -42,6 +44,7 @@ public class AnnonceController {
 
     // UPDATE
     @PutMapping("/{id}")
+    @PreAuthorize("hasAnyRole('PROPRIETAIRE', 'ADMIN')")
     public Annonce modifierAnnonce(
             @PathVariable Long id,
             @Valid @RequestBody AnnonceRequest request) {
@@ -51,18 +54,21 @@ public class AnnonceController {
     // DELETE
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAnyRole('PROPRIETAIRE', 'ADMIN')")
     public void supprimerAnnonce(@PathVariable Long id) {
         annonceService.supprimerAnnonce(id);
     }
 
     // PUBLISH
     @PatchMapping("/{id}/publier")
+    @PreAuthorize("hasAnyRole('PROPRIETAIRE', 'ADMIN')")
     public Annonce publierAnnonce(@PathVariable Long id) {
         return annonceService.publierAnnonce(id);
     }
 
     // ARCHIVE
     @PatchMapping("/{id}/archiver")
+    @PreAuthorize("hasAnyRole('PROPRIETAIRE', 'ADMIN')")
     public Annonce archiverAnnonce(@PathVariable Long id) {
         return annonceService.archiverAnnonce(id);
     }
