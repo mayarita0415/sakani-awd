@@ -3,17 +3,15 @@ package tn.esprit.microservice4.services;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import tn.esprit.microservice4.entities.VisitBooking;
 import tn.esprit.microservice4.entities.VisitSlot;
-
 import tn.esprit.microservice4.enums.VisitStatus;
 import tn.esprit.microservice4.enums.SlotStatus;
-
 import tn.esprit.microservice4.events.VisitBookedEvent;
-
 import tn.esprit.microservice4.repositories.VisitBookingRepository;
 import tn.esprit.microservice4.repositories.VisitSlotRepository;
 
@@ -27,16 +25,18 @@ public class VisitBookingServiceImpl implements VisitBookingService {
 
     private final VisitBookingRepository bookingRepository;
     private final VisitSlotRepository slotRepository;
-
-    // Publication des événements Spring
     private final ApplicationEventPublisher eventPublisher;
 
+    // STUDENT : créer une réservation avec son identité JWT
     @Override
-    public VisitBooking requestVisit(VisitBooking booking) {
+    public VisitBooking requestVisit(
+            VisitBooking booking, String studentId) {
 
-        VisitSlot slot = slotRepository.findById(booking.getSlotId())
-                .orElseThrow(() ->
-                        new RuntimeException("Visit slot not found"));
+        if (booking.getSlotId() == null) {
+            throw new IllegalArgumentException("Slot ID is required");
+        }
+
+        VisitSlot slot = getSlot(booking.getSlotId());
 
         if (slot.getStatus() != SlotStatus.AVAILABLE) {
             throw new IllegalStateException(
@@ -57,44 +57,84 @@ public class VisitBookingServiceImpl implements VisitBookingService {
                     "This slot already has an active booking");
         }
 
+        // Ne jamais faire confiance au studentId envoyé par le client
+        booking.setStudentId(studentId);
         booking.setStatus(VisitStatus.PENDING);
         booking.setRequestedAt(LocalDateTime.now());
 
         return bookingRepository.save(booking);
     }
 
+    // ADMIN uniquement : le contrôleur protège cette méthode
     @Override
     @Transactional(readOnly = true)
     public List<VisitBooking> getAllBookings() {
         return bookingRepository.findAll();
     }
 
+    // Vérifier que l'utilisateur est autorisé à consulter la réservation
     @Override
     @Transactional(readOnly = true)
-    public VisitBooking getBookingById(Long id) {
+    public VisitBooking getBookingById(
+            Long id, String userId, boolean admin) {
 
-        return bookingRepository.findById(id)
-                .orElseThrow(() ->
-                        new RuntimeException("Booking not found"));
+        VisitBooking booking = getBooking(id);
+
+        if (admin) {
+            return booking;
+        }
+
+        VisitSlot slot = getSlot(booking.getSlotId());
+
+        boolean isStudent = userId.equals(booking.getStudentId());
+        boolean isOwner = userId.equals(slot.getOwnerId());
+
+        if (!isStudent && !isOwner) {
+            throw new AccessDeniedException(
+                    "You are not allowed to access this booking");
+        }
+
+        return booking;
     }
 
+    // STUDENT : uniquement ses propres réservations
     @Override
     @Transactional(readOnly = true)
     public List<VisitBooking> getBookingsByStudent(String studentId) {
         return bookingRepository.findByStudentId(studentId);
     }
 
+    // OWNER : uniquement les réservations de ses créneaux
     @Override
     @Transactional(readOnly = true)
-    public List<VisitBooking> getBookingsBySlot(Long slotId) {
+    public List<VisitBooking> getBookingsBySlot(
+            Long slotId, String userId, boolean admin) {
+
+        VisitSlot slot = getSlot(slotId);
+
+        if (!admin && !userId.equals(slot.getOwnerId())) {
+            throw new AccessDeniedException(
+                    "You are not the owner of this slot");
+        }
+
         return bookingRepository.findBySlotId(slotId);
     }
 
+    // OWNER : confirmer ou refuser les réservations de ses créneaux
     @Override
     public VisitBooking updateBookingStatus(
-            Long id, VisitStatus status) {
+            Long id,
+            VisitStatus status,
+            String ownerId,
+            boolean admin) {
 
-        VisitBooking booking = getBookingById(id);
+        VisitBooking booking = getBooking(id);
+        VisitSlot slot = getSlot(booking.getSlotId());
+
+        if (!admin && !ownerId.equals(slot.getOwnerId())) {
+            throw new AccessDeniedException(
+                    "You are not the owner of this slot");
+        }
 
         if (booking.getStatus() != VisitStatus.PENDING) {
             throw new IllegalStateException(
@@ -104,12 +144,8 @@ public class VisitBookingServiceImpl implements VisitBookingService {
         if (status != VisitStatus.CONFIRMED
                 && status != VisitStatus.REJECTED) {
             throw new IllegalArgumentException(
-                    "Invalid status transition");
+                    "Only CONFIRMED or REJECTED statuses are allowed");
         }
-
-        VisitSlot slot = slotRepository.findById(booking.getSlotId())
-                .orElseThrow(() ->
-                        new RuntimeException("Visit slot not found"));
 
         if (status == VisitStatus.CONFIRMED) {
 
@@ -123,9 +159,7 @@ public class VisitBookingServiceImpl implements VisitBookingService {
         }
 
         booking.setStatus(status);
-
-        VisitBooking savedBooking =
-                bookingRepository.save(booking);
+        VisitBooking savedBooking = bookingRepository.save(booking);
 
         // Publier l'événement uniquement après confirmation
         if (status == VisitStatus.CONFIRMED) {
@@ -143,21 +177,23 @@ public class VisitBookingServiceImpl implements VisitBookingService {
                     LocalDateTime.now()
             );
 
-            // Déclenche le listener Spring
-            System.out.println(
-                    "EVENEMENT SPRING PUBLIE : booking ID = "
-                            + event.bookingId()
-            );
             eventPublisher.publishEvent(event);
         }
 
         return savedBooking;
     }
 
+    // STUDENT : annuler uniquement sa réservation
     @Override
-    public VisitBooking cancelVisit(Long id) {
+    public VisitBooking cancelVisit(
+            Long id, String studentId, boolean admin) {
 
-        VisitBooking booking = getBookingById(id);
+        VisitBooking booking = getBooking(id);
+
+        if (!admin && !studentId.equals(booking.getStudentId())) {
+            throw new AccessDeniedException(
+                    "You are not allowed to cancel this booking");
+        }
 
         if (booking.getStatus() == VisitStatus.CANCELLED
                 || booking.getStatus() == VisitStatus.REJECTED) {
@@ -165,9 +201,7 @@ public class VisitBookingServiceImpl implements VisitBookingService {
                     "This booking cannot be cancelled");
         }
 
-        VisitSlot slot = slotRepository.findById(booking.getSlotId())
-                .orElseThrow(() ->
-                        new RuntimeException("Visit slot not found"));
+        VisitSlot slot = getSlot(booking.getSlotId());
 
         booking.setStatus(VisitStatus.CANCELLED);
 
@@ -177,5 +211,17 @@ public class VisitBookingServiceImpl implements VisitBookingService {
         }
 
         return bookingRepository.save(booking);
+    }
+
+    private VisitBooking getBooking(Long id) {
+        return bookingRepository.findById(id)
+                .orElseThrow(() ->
+                        new RuntimeException("Booking not found"));
+    }
+
+    private VisitSlot getSlot(Long id) {
+        return slotRepository.findById(id)
+                .orElseThrow(() ->
+                        new RuntimeException("Visit slot not found"));
     }
 }

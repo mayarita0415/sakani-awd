@@ -2,6 +2,7 @@
 package tn.esprit.microservice4.services;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import tn.esprit.microservice4.entities.VisitSlot;
@@ -20,7 +21,9 @@ public class VisitSlotServiceImpl implements VisitSlotService {
     private final HousingClient housingClient;
 
     @Override
-    public VisitSlot createSlot(VisitSlot visitSlot) {
+    public VisitSlot createSlot(
+            VisitSlot visitSlot,
+            String authenticatedOwnerId) {
 
         if (!visitSlot.getEndTime().isAfter(visitSlot.getStartTime())) {
             throw new IllegalArgumentException(
@@ -28,24 +31,14 @@ public class VisitSlotServiceImpl implements VisitSlotService {
             );
         }
 
-        // Communication synchrone avec MS2
-        List<AnnonceDto> annonces =
-                housingClient.getAnnoncesByLogement(
-                        visitSlot.getHousingId()
-                );
+        // Vérifier que le logement appartient au propriétaire connecté
+        verifyOwnerOfHousing(
+                visitSlot.getHousingId(),
+                authenticatedOwnerId
+        );
 
-        // Vérifier qu'une annonce publiée existe
-        boolean annoncePubliee = annonces != null &&
-                annonces.stream().anyMatch(annonce ->
-                        "PUBLIEE".equalsIgnoreCase(annonce.statut())
-                );
-
-        if (!annoncePubliee) {
-            throw new IllegalArgumentException(
-                    "Housing does not have a published announcement"
-            );
-        }
-
+        // Ne jamais faire confiance au ownerId envoyé par Postman
+        visitSlot.setOwnerId(authenticatedOwnerId);
         visitSlot.setStatus(SlotStatus.AVAILABLE);
 
         return visitSlotRepository.save(visitSlot);
@@ -65,8 +58,15 @@ public class VisitSlotServiceImpl implements VisitSlotService {
     }
 
     @Override
-    public VisitSlot updateSlot(Long id, VisitSlot updatedSlot) {
+    public VisitSlot updateSlot(
+            Long id,
+            VisitSlot updatedSlot,
+            String authenticatedOwnerId) {
+
         VisitSlot existingSlot = getSlotById(id);
+
+        // Vérifier que l'utilisateur est le propriétaire du créneau
+        requireSlotOwner(existingSlot, authenticatedOwnerId);
 
         if (existingSlot.getStatus() != SlotStatus.AVAILABLE) {
             throw new IllegalStateException(
@@ -80,17 +80,31 @@ public class VisitSlotServiceImpl implements VisitSlotService {
             );
         }
 
+        // Vérifier également le logement demandé
+        verifyOwnerOfHousing(
+                updatedSlot.getHousingId(),
+                authenticatedOwnerId
+        );
+
         existingSlot.setHousingId(updatedSlot.getHousingId());
-        existingSlot.setOwnerId(updatedSlot.getOwnerId());
         existingSlot.setStartTime(updatedSlot.getStartTime());
         existingSlot.setEndTime(updatedSlot.getEndTime());
+
+        // L'identité du propriétaire reste celle du JWT
+        existingSlot.setOwnerId(authenticatedOwnerId);
 
         return visitSlotRepository.save(existingSlot);
     }
 
     @Override
-    public VisitSlot cancelSlot(Long id) {
+    public VisitSlot cancelSlot(
+            Long id,
+            String authenticatedOwnerId) {
+
         VisitSlot slot = getSlotById(id);
+
+        // Vérifier que l'utilisateur est le propriétaire du créneau
+        requireSlotOwner(slot, authenticatedOwnerId);
 
         if (slot.getStatus() == SlotStatus.BOOKED) {
             throw new IllegalStateException(
@@ -101,5 +115,43 @@ public class VisitSlotServiceImpl implements VisitSlotService {
         slot.setStatus(SlotStatus.CANCELLED);
 
         return visitSlotRepository.save(slot);
+    }
+
+    private void requireSlotOwner(
+            VisitSlot slot,
+            String authenticatedOwnerId) {
+
+        verifyOwnerOfHousing(
+                slot.getHousingId(),
+                authenticatedOwnerId
+        );
+
+        if (!authenticatedOwnerId.equals(slot.getOwnerId())) {
+            throw new AccessDeniedException(
+                    "You are not the owner of this visit slot"
+            );
+        }
+    }
+
+    private void verifyOwnerOfHousing(
+            Long housingId,
+            String authenticatedOwnerId) {
+
+        List<AnnonceDto> annonces =
+                housingClient.getAnnoncesByLogement(housingId);
+
+        boolean ownerHasPublishedAnnouncement =
+                annonces != null && annonces.stream().anyMatch(annonce ->
+                        "PUBLIEE".equalsIgnoreCase(annonce.statut())
+                                && authenticatedOwnerId.equals(
+                                annonce.proprietaireId()
+                        )
+                );
+
+        if (!ownerHasPublishedAnnouncement) {
+            throw new AccessDeniedException(
+                    "You are not authorized to manage visits for this housing"
+            );
+        }
     }
 }
