@@ -4,7 +4,7 @@ import org.springframework.amqp.core.Queue;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-@Configuration
+@Configuration("annonceRabbitMQConfig")
 public class RabbitMQConfig {
 
     public static final String ANNONCE_QUEUE =

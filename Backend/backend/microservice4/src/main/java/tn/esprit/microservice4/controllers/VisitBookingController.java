@@ -1,7 +1,7 @@
-
 package tn.esprit.microservice4.controllers;
 
 import lombok.RequiredArgsConstructor;
+
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -11,6 +11,8 @@ import org.springframework.web.bind.annotation.*;
 import tn.esprit.microservice4.entities.VisitBooking;
 import tn.esprit.microservice4.enums.VisitStatus;
 import tn.esprit.microservice4.services.VisitBookingService;
+
+import static tn.esprit.microservice4.security.ProfileIdentity.requireProfileId;
 
 import java.util.List;
 
@@ -23,6 +25,7 @@ public class VisitBookingController {
     private final VisitBookingService visitBookingService;
 
     private boolean isAdmin(Authentication authentication) {
+
         return authentication.getAuthorities().stream()
                 .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
     }
@@ -35,17 +38,20 @@ public class VisitBookingController {
             @AuthenticationPrincipal Jwt jwt) {
 
         return visitBookingService.requestVisit(
-                booking, jwt.getSubject());
+                booking,
+                requireProfileId(jwt)
+        );
     }
 
-    // ADMIN : consulter toutes les réservations
+    // ADMIN : consulter toutes les reservations
     @GetMapping
     @PreAuthorize("hasRole('ADMIN')")
     public List<VisitBooking> getAllBookings() {
+
         return visitBookingService.getAllBookings();
     }
 
-    // STUDENT / OWNER / ADMIN : consulter une réservation autorisée
+    // STUDENT / OWNER / ADMIN : consulter une reservation
     @GetMapping("/{id}")
     @PreAuthorize("hasAnyRole('STUDENT','OWNER','ADMIN')")
     public VisitBooking getBookingById(
@@ -54,20 +60,24 @@ public class VisitBookingController {
             Authentication authentication) {
 
         return visitBookingService.getBookingById(
-                id, jwt.getSubject(), isAdmin(authentication));
+                id,
+                isAdmin(authentication) ? null : requireProfileId(jwt),
+                isAdmin(authentication)
+        );
     }
 
-    // STUDENT : consulter uniquement ses réservations
+    // STUDENT : consulter uniquement ses reservations
     @GetMapping("/my-bookings")
     @PreAuthorize("hasRole('STUDENT')")
     public List<VisitBooking> getMyBookings(
             @AuthenticationPrincipal Jwt jwt) {
 
         return visitBookingService.getBookingsByStudent(
-                jwt.getSubject());
+                requireProfileId(jwt)
+        );
     }
 
-    // OWNER / ADMIN : consulter les réservations d'un créneau
+    // OWNER / ADMIN : consulter les reservations d'un creneau
     @GetMapping("/slot/{slotId}")
     @PreAuthorize("hasAnyRole('OWNER','ADMIN')")
     public List<VisitBooking> getBookingsBySlot(
@@ -76,7 +86,10 @@ public class VisitBookingController {
             Authentication authentication) {
 
         return visitBookingService.getBookingsBySlot(
-                slotId, jwt.getSubject(), isAdmin(authentication));
+                slotId,
+                isAdmin(authentication) ? null : requireProfileId(jwt),
+                isAdmin(authentication)
+        );
     }
 
     // OWNER / ADMIN : confirmer ou refuser
@@ -91,12 +104,12 @@ public class VisitBookingController {
         return visitBookingService.updateBookingStatus(
                 id,
                 request.getStatus(),
-                jwt.getSubject(),
-                isAdmin(authentication));
+                isAdmin(authentication) ? null : requireProfileId(jwt),
+                isAdmin(authentication)
+        );
     }
 
-    // STUDENT : annuler sa propre réservation
-    // ADMIN : peut également annuler
+    // STUDENT / ADMIN : annuler une reservation
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAnyRole('STUDENT','ADMIN')")
     public VisitBooking cancelVisit(
@@ -105,7 +118,10 @@ public class VisitBookingController {
             Authentication authentication) {
 
         return visitBookingService.cancelVisit(
-                id, jwt.getSubject(), isAdmin(authentication));
+                id,
+                isAdmin(authentication) ? null : requireProfileId(jwt),
+                isAdmin(authentication)
+        );
     }
 
     public static class StatusRequest {

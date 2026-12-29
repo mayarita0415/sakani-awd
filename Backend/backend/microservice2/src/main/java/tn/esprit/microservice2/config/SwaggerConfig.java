@@ -1,20 +1,41 @@
-
 package tn.esprit.microservice2.config;
 
+import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Info;
+import io.swagger.v3.oas.models.security.SecurityRequirement;
+import io.swagger.v3.oas.models.security.SecurityScheme;
+import io.swagger.v3.oas.models.servers.Server;
+
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.util.List;
 
 @Configuration
 public class SwaggerConfig {
 
     @Bean
     public OpenAPI annonceOpenAPI() {
+
         return new OpenAPI()
                 .info(new Info()
                         .title("Sakani - Annonce Service API")
-                        .description("Microservice 2 : Gestion des annonces de logements etudiants")
-                        .version("1.0"));
+                        .description("Microservice 2 : Gestion des annonces")
+                        .version("1.0"))
+
+                .servers(List.of(new Server().url("/")))
+
+                .components(new Components()
+                        .addSecuritySchemes(
+                                "Bearer Authentication",
+                                new SecurityScheme()
+                                        .type(SecurityScheme.Type.HTTP)
+                                        .scheme("bearer")
+                                        .bearerFormat("JWT")
+                        ))
+
+                .addSecurityItem(new SecurityRequirement()
+                        .addList("Bearer Authentication"));
     }
 }

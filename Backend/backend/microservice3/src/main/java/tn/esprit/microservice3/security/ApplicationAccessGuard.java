@@ -67,12 +67,19 @@ public class ApplicationAccessGuard {
 
     /** MS1 n'expose pas l'identifiant Keycloak : on compare l'email verifie du JWT a celui du profil. */
     private boolean isSelf(JwtAuthenticationToken auth, Long studentId) {
-        String email = auth.getToken().getClaimAsString("email");
-        if (email == null || !Boolean.TRUE.equals(auth.getToken().getClaimAsBoolean("email_verified"))) {
+
+        String profileId = auth.getToken().getClaimAsString("profile_id");
+
+        if (studentId == null ||
+                profileId == null ||
+                !studentId.toString().equals(profileId)) {
+
             return false;
         }
+
         ProfileDto profile = profileClient.getProfile(studentId);
-        return profile != null && email.equalsIgnoreCase(profile.getEmail());
+
+        return profile != null && studentId.equals(profile.getId());
     }
 
     /** Toutes les annonces publiees ou archivees du logement doivent etre au nom de l'appelant. */

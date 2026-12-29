@@ -1,4 +1,3 @@
-
 package tn.esprit.microservice4.config;
 
 import org.springframework.context.annotation.Bean;
@@ -13,6 +12,7 @@ import org.springframework.security.core.GrantedAuthority;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Configuration
@@ -20,36 +20,33 @@ import java.util.Map;
 public class SecurityConfig {
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http)
-            throws Exception {
+    public SecurityFilterChain securityFilterChain(
+            HttpSecurity http) throws Exception {
 
         http
                 .csrf(csrf -> csrf.disable())
-                .sessionManagement(session ->
-                        session.sessionCreationPolicy(
-                                SessionCreationPolicy.STATELESS
-                        )
-                )
+
+                .sessionManagement(session -> session
+                        .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/actuator/health").permitAll()
                         .requestMatchers(
+                                "/actuator/health",
+                                "/actuator/info",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
                                 "/swagger-ui.html"
                         ).permitAll()
-                        .anyRequest().authenticated()
-                )
-                .oauth2ResourceServer(oauth2 ->
-                        oauth2.jwt(jwt ->
-                                jwt.jwtAuthenticationConverter(
+                        .anyRequest().authenticated())
+
+                .oauth2ResourceServer(oauth -> oauth
+                        .jwt(jwt -> jwt
+                                .jwtAuthenticationConverter(
                                         jwtAuthenticationConverter()
-                                )
-                        )
-                );
+                                )));
 
         return http.build();
     }
-
 
     @Bean
     public JwtAuthenticationConverter jwtAuthenticationConverter() {
@@ -62,29 +59,27 @@ public class SecurityConfig {
         converter.setJwtGrantedAuthoritiesConverter(jwt -> {
 
             Map<String, Object> realmAccess =
-                    jwt.getClaim("realm_access");
+                    jwt.getClaimAsMap("realm_access");
 
-            if (realmAccess == null) {
-                return List.<GrantedAuthority>of();
-            }
+            if (realmAccess == null ||
+                    !(realmAccess.get("roles") instanceof Collection<?> roles)) {
 
-            Object rolesObject = realmAccess.get("roles");
-
-            if (!(rolesObject instanceof Collection<?> roles)) {
-                return List.<GrantedAuthority>of();
+                return List.of();
             }
 
             return roles.stream()
                     .filter(String.class::isInstance)
-                    .map(String.class::cast)
-                    .map(role ->
-                            (GrantedAuthority)
-                                    new SimpleGrantedAuthority("ROLE_" + role)
-                    )
+                    .map(role -> role.toString().toUpperCase(Locale.ROOT))
+                    .map(role -> switch (role) {
+                        case "ETUDIANT" -> "STUDENT";
+                        case "PROPRIETAIRE" -> "OWNER";
+                        default -> role;
+                    })
+                    .map(role -> (GrantedAuthority)
+                            new SimpleGrantedAuthority("ROLE_" + role))
                     .toList();
         });
 
         return converter;
     }
-
 }

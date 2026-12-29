@@ -87,6 +87,10 @@ public class ProfileService {
         return savedProfile;
     }
 
+    public void publierCreation(Profile profile) {
+        publierEvenement(profile, "profile.created");
+    }
+
     // Afficher tous les profils
     public List<Profile> afficherProfiles() {
         return profileRepository.findAll();

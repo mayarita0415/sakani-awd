@@ -1,4 +1,3 @@
-
 package tn.esprit.microservice4.controllers;
 
 import lombok.RequiredArgsConstructor;
@@ -6,11 +5,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-
 import org.springframework.web.bind.annotation.*;
 
 import tn.esprit.microservice4.entities.VisitSlot;
 import tn.esprit.microservice4.services.VisitSlotService;
+
+import static tn.esprit.microservice4.security.ProfileIdentity.requireProfileId;
 
 import java.util.List;
 
@@ -22,7 +22,7 @@ public class VisitSlotController {
 
     private final VisitSlotService visitSlotService;
 
-    // Create a visit slot - OWNER only
+    // OWNER : creer un creneau
     @PostMapping
     @PreAuthorize("hasRole('OWNER')")
     public VisitSlot createSlot(
@@ -31,23 +31,25 @@ public class VisitSlotController {
 
         return visitSlotService.createSlot(
                 visitSlot,
-                jwt.getSubject()
+                requireProfileId(jwt)
         );
     }
 
-    // Get all visit slots - authenticated users
+    // Utilisateurs authentifies : consulter tous les creneaux
     @GetMapping
     public List<VisitSlot> getAllSlots() {
+
         return visitSlotService.getAllSlots();
     }
 
-    // Get slot by ID - authenticated users
+    // Utilisateurs authentifies : consulter un creneau
     @GetMapping("/{id}")
     public VisitSlot getSlotById(@PathVariable Long id) {
+
         return visitSlotService.getSlotById(id);
     }
 
-    // Update a visit slot - OWNER only
+    // OWNER : modifier un creneau
     @PutMapping("/{id}")
     @PreAuthorize("hasRole('OWNER')")
     public VisitSlot updateSlot(
@@ -58,11 +60,11 @@ public class VisitSlotController {
         return visitSlotService.updateSlot(
                 id,
                 visitSlot,
-                jwt.getSubject()
+                requireProfileId(jwt)
         );
     }
 
-    // Cancel a visit slot - OWNER only
+    // OWNER : annuler un creneau
     @DeleteMapping("/{id}")
     @PreAuthorize("hasRole('OWNER')")
     public VisitSlot cancelSlot(
@@ -71,7 +73,7 @@ public class VisitSlotController {
 
         return visitSlotService.cancelSlot(
                 id,
-                jwt.getSubject()
+                requireProfileId(jwt)
         );
     }
 }
