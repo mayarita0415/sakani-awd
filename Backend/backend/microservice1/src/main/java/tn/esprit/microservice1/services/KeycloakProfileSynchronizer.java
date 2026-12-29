@@ -14,9 +14,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
-
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.web.client.RestClientResponseException;
 @Service
 public class KeycloakProfileSynchronizer {
+    private static final Logger log =
+            LoggerFactory.getLogger(KeycloakProfileSynchronizer.class);
     private final String baseUrl;
     private final String realm;
     private final String clientId;
@@ -52,50 +56,154 @@ public class KeycloakProfileSynchronizer {
         }
     }
 
-    public void synchronize(String issuer, String subject, String email, Long profileId) {
+    public void synchronize(String issuer, String subject,
+                            String email, Long profileId) {
+
         validateConfiguration(issuer, subject);
+
+        String stage = "TOKEN";
+
         try {
             var form = new LinkedMultiValueMap<String, String>();
+
             form.add("grant_type", "client_credentials");
             form.add("client_id", clientId);
             form.add("client_secret", clientSecret);
-            Map<?, ?> token = rest.post().uri(baseUrl + "/realms/{realm}/protocol/openid-connect/token", realm)
-                    .contentType(MediaType.APPLICATION_FORM_URLENCODED).body(form).retrieve().body(Map.class);
-            if (token == null || !(token.get("access_token") instanceof String accessToken) || accessToken.isBlank()) {
-                throw new IllegalStateException("Missing service access token");
+
+            Map<?, ?> token = rest.post()
+                    .uri(baseUrl + "/realms/{realm}/protocol/openid-connect/token", realm)
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .body(form)
+                    .retrieve()
+                    .body(Map.class);
+
+            if (token == null ||
+                    !(token.get("access_token") instanceof String accessToken) ||
+                    accessToken.isBlank()) {
+
+                throw new IllegalStateException(
+                        "Missing service access token"
+                );
             }
-            Map<?, ?> user = rest.get().uri(baseUrl + "/admin/realms/{realm}/users/{id}", realm, subject)
-                    .headers(h -> h.setBearerAuth(accessToken)).retrieve().body(Map.class);
-            if (user == null || !subject.equals(user.get("id")) || !Boolean.TRUE.equals(user.get("emailVerified")) ||
-                    !(user.get("email") instanceof String keycloakEmail) || !keycloakEmail.equalsIgnoreCase(email)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Le compte Keycloak ne correspond pas au profil verifie");
+
+            log.info("Keycloak TOKEN : OK");
+
+            stage = "GET_USER";
+
+            Map<?, ?> user = rest.get()
+                    .uri(baseUrl + "/admin/realms/{realm}/users/{id}",
+                            realm, subject)
+                    .headers(h -> h.setBearerAuth(accessToken))
+                    .retrieve()
+                    .body(Map.class);
+
+            if (user == null ||
+                    !subject.equals(user.get("id")) ||
+                    !Boolean.TRUE.equals(user.get("emailVerified")) ||
+                    !(user.get("email") instanceof String keycloakEmail) ||
+                    !keycloakEmail.equalsIgnoreCase(email)) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Le compte Keycloak ne correspond pas au profil verifie"
+                );
             }
+
+            log.info("Keycloak GET_USER : OK");
+
             Map<String, Object> attributes = new LinkedHashMap<>();
+
             if (user.get("attributes") instanceof Map<?, ?> existing) {
-                existing.forEach((key, value) -> { if (key instanceof String name) attributes.put(name, value); });
+                existing.forEach((key, value) -> {
+                    if (key instanceof String name) {
+                        attributes.put(name, value);
+                    }
+                });
             }
+
             Object current = attributes.get("profile_id");
             String expected = profileId.toString();
+
             if (current instanceof List<?> values && !values.isEmpty()) {
-                if (values.size() != 1 || !expected.equals(values.get(0))) {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Une association Keycloak differente existe deja");
+
+                if (values.size() != 1 ||
+                        !expected.equals(values.get(0))) {
+
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Une association Keycloak differente existe deja"
+                    );
                 }
+
+                log.info("Keycloak : profil deja synchronise");
                 return;
             }
+
             if (current != null && !(current instanceof List<?>)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Attribut profile_id Keycloak invalide");
+
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Attribut profile_id Keycloak invalide"
+                );
             }
-            attributes.put("profile_id", new ArrayList<>(List.of(expected)));
-            // Do not write back stale user details such as roles, email or enabled status.
-            Map<String, Object> update = Map.of("attributes", attributes);
-            rest.put().uri(baseUrl + "/admin/realms/{realm}/users/{id}", realm, subject)
-                    .headers(h -> h.setBearerAuth(accessToken)).contentType(MediaType.APPLICATION_JSON)
-                    .body(update).retrieve().toBodilessEntity();
+
+            attributes.put(
+                    "profile_id",
+                    new ArrayList<>(List.of(expected))
+            );
+
+            Map<String, Object> update = Map.of(
+                    "attributes", attributes
+            );
+
+            stage = "UPDATE_USER";
+
+            rest.put()
+                    .uri(baseUrl + "/admin/realms/{realm}/users/{id}",
+                            realm, subject)
+                    .headers(h -> h.setBearerAuth(accessToken))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(update)
+                    .retrieve()
+                    .toBodilessEntity();
+
+            log.info("Keycloak UPDATE_USER : OK");
+
         } catch (ResponseStatusException ex) {
+
+            log.warn(
+                    "Keycloak - etape {} - statut {}",
+                    stage,
+                    ex.getStatusCode().value()
+            );
+
             throw ex;
+
+        } catch (RestClientResponseException ex) {
+
+            log.error(
+                    "Keycloak - etape {} - erreur HTTP {}",
+                    stage,
+                    ex.getStatusCode().value()
+            );
+
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Synchronisation Keycloak indisponible"
+            );
+
         } catch (Exception ex) {
-            // Never expose or log the service credentials, bearer token, or Keycloak response.
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Synchronisation Keycloak indisponible");
+
+            log.error(
+                    "Keycloak - etape {} - erreur {}",
+                    stage,
+                    ex.getClass().getSimpleName()
+            );
+
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Synchronisation Keycloak indisponible"
+            );
         }
     }
 }
