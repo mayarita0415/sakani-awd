@@ -89,6 +89,11 @@ public class RentalApplicationService {
         return applicationRepository.findByStudentId(studentId);
     }
 
+    // READ ALL (administration)
+    public List<RentalApplication> getAllApplications() {
+        return applicationRepository.findAll();
+    }
+
     // READ BY HOUSING (candidatures recues par le proprietaire)
     public List<RentalApplication> getApplicationsByHousing(Long housingId) {
         return applicationRepository.findByHousingId(housingId);
