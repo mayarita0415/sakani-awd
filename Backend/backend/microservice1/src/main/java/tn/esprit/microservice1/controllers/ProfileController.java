@@ -1,7 +1,10 @@
 
 package tn.esprit.microservice1.controllers;
 
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
+
 import tn.esprit.microservice1.entities.Profile;
 import tn.esprit.microservice1.entities.HousingPreference;
 import tn.esprit.microservice1.entities.LifestylePreference;
@@ -20,53 +23,59 @@ public class ProfileController {
         this.profileService = profileService;
     }
 
-    // Ajouter un profil
     @PostMapping
     public Profile ajouterProfile(@RequestBody Profile profile) {
         return profileService.ajouterProfile(profile);
     }
 
-    // Afficher tous les profils
     @GetMapping
     public List<Profile> afficherProfiles() {
         return profileService.afficherProfiles();
     }
 
-    // Afficher un profil par ID
     @GetMapping("/{id}")
     public Profile afficherProfile(@PathVariable Long id) {
         return profileService.afficherProfile(id);
     }
 
-    // Modifier un profil
     @PutMapping("/{id}")
     public Profile modifierProfile(
             @PathVariable Long id,
-            @RequestBody Profile profile) {
-        return profileService.modifierProfile(id, profile);
+            @RequestBody Profile profile,
+            @AuthenticationPrincipal Jwt jwt) {
+
+        return profileService.modifierProfile(
+                id, profile, jwt.getClaimAsString("email"),
+                jwt.getClaimAsMap("realm_access")
+        );
     }
 
-    // Supprimer un profil
     @DeleteMapping("/{id}")
     public void supprimerProfile(@PathVariable Long id) {
         profileService.supprimerProfile(id);
     }
 
-    // Modifier les préférences de logement
     @PutMapping("/{id}/housing-preferences")
     public Profile modifierHousingPreference(
             @PathVariable Long id,
-            @RequestBody HousingPreference preference) {
+            @RequestBody HousingPreference preference,
+            @AuthenticationPrincipal Jwt jwt) {
 
-        return profileService.modifierHousingPreference(id, preference);
+        return profileService.modifierHousingPreference(
+                id, preference, jwt.getClaimAsString("email"),
+                jwt.getClaimAsMap("realm_access")
+        );
     }
 
-    // Modifier les préférences de mode de vie
     @PutMapping("/{id}/lifestyle-preferences")
     public Profile modifierLifestylePreference(
             @PathVariable Long id,
-            @RequestBody LifestylePreference preference) {
+            @RequestBody LifestylePreference preference,
+            @AuthenticationPrincipal Jwt jwt) {
 
-        return profileService.modifierLifestylePreference(id, preference);
+        return profileService.modifierLifestylePreference(
+                id, preference, jwt.getClaimAsString("email"),
+                jwt.getClaimAsMap("realm_access")
+        );
     }
 }
